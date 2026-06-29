@@ -15,6 +15,7 @@ intents.message_content = True
 intents.members = True
 
 bot = commands.Bot(command_prefix='!', intents=intents)
+active_games = {}
 
 # function to get a random question from the questions.json file
 
@@ -33,23 +34,61 @@ async def on_ready():
     print(f'Logged in as {bot.user.name} ({bot.user.id})')
     print('------')
     
+    
+    
+    
+def find_game_for_player(user_id):
+    for guild_id, game in active_games.items():
+        if user_id in game['players']:
+            return game
+    return None
+
+async def post_reveal_prep(game):
+    channel = bot.get_channel(game['channel_id'])
+
+    lines = ["**Everyone has answered! Here's what they said:**\n"]
+
+    for user_id, answer in game['answers'].items():
+        user = bot.get_user(user_id)
+        username = user.name if user else f"Unknown User ({user_id})"
+        lines.append(f"**{username}:** {answer}")
+
+    lines.append("\nDiscuss amongst yourselves, then type `!reveal` to find out who the impostor was.")
+
+    message_text = "\n".join(lines)
+    await channel.send(message_text)
+    
+    
+
+async def handle_dm_answer(message):
+    user_id = message.author.id
+    game = find_game_for_player(user_id)
+
+    if game is None:
+        return  # not currently in a game, ignore this DM
+
+    if user_id in game['answers']:
+        await message.channel.send(f"Your answer has already been recorded, {message.author.mention}.")
+        return
+
+    game['answers'][user_id] = message.content
+    await message.channel.send(f"Your answer has been recorded, {message.author.mention}.")
+
+    if len(game['answers']) == len(game['players']):
+        await message.channel.send("Everyone's answered! (next: post reveal-prep to the channel)")
+        await post_reveal_prep(game)
+    
+    
 @bot.event
 async def on_message(message):
     if message.author == bot.user:
         return
-    if 'shit' in message.content.lower():
-        await message.delete()
-        await message.channel.send(f"Please be respectful, {message.author.mention}!")
+    
+    if message.guild is None:  # Check if the message is a DM
+        await handle_dm_answer(message)
     
     await bot.process_commands(message)
     
-@bot.command()
-async def hello(ctx):
-    await ctx.send(f"Hello, {ctx.author.mention}!")
-    
-@bot.command()
-async def send_dm(ctx, *, msg):
-    await ctx.author.send(f"You said: {msg}")
   
 # Get users in a voice channel of user    
 @bot.command()
@@ -71,12 +110,65 @@ async def question(ctx):
     
 @bot.command()
 async def play(ctx):
+    if ctx.guild.id in active_games:
+        await ctx.send("A game is already in progress. Finish it with `!reveal` before starting a new one.")
+        return
+
     voice_state = ctx.author.voice
-    if voice_state:
-        random_question = get_random_question()
-        for members in voice_state.channel.members:
-            await members.send(f"Here's your question: {random_question['normal']}")
-    else:
+    if not voice_state:
         await ctx.send(f"{ctx.author.mention} is not in a voice channel")
+        return
+
+    members = [m for m in voice_state.channel.members if not m.bot]
+
+    if len(members) < 3:
+        await ctx.send(f"Need at least 3 people in the voice channel to play (currently {len(members)}).")
+        return
+
+    question_pair = get_random_question()
+    imposter = random.choice(members)
+
+    active_games[ctx.guild.id] = {
+        "players": [m.id for m in members],
+        "imposter_id": imposter.id,
+        "question_pair": question_pair,
+        "answers": {},
+        "channel_id": ctx.channel.id
+    }
+
+    for member in members:
+        question_text = question_pair['imposter'] if member.id == imposter.id else question_pair['normal']
+        await member.send(f"Here's your question: {question_text}")
+        
+        
+@bot.command()
+async def reveal(ctx):
+    game = active_games.get(ctx.guild.id)
+
+    if game is None:
+        await ctx.send("There's no active game right now. Start one with `!play`.")
+        return
+
+    if len(game['answers']) < len(game['players']):
+        missing = len(game['players']) - len(game['answers'])
+        await ctx.send(f"Not everyone has answered yet! Still waiting on {missing} player(s).")
+        return
+
+    imposter = bot.get_user(game['imposter_id'])
+    imposter_name = imposter.name if imposter else f"Unknown User ({game['imposter_id']})"
+
+    normal_question = game['question_pair']['normal']
+    imposter_question = game['question_pair']['imposter']
+
+    message_text = (
+        f"**The impostor was: {imposter_name}!**\n\n"
+        f"**Everyone else's question:** {normal_question}\n"
+        f"**Impostor's question:** {imposter_question}"
+    )
+
+    await ctx.send(message_text)
+
+    # Clear the game so a new one can be started fresh
+    del active_games[ctx.guild.id]
 
 bot.run(token, log_handler=handler, log_level=logging.DEBUG)
