@@ -1,0 +1,15 @@
+Flow for impostor game
+
+User -> /impostor_start
+
+bot -> checks user in vc, grab the other users in vc
+
+bot -> randomly choose category, grab questions from category and make sure one question is different
+
+bot -> send a dm of question to each user from vc
+
+User -> types answer and dms the bot
+
+bot -> once all answers are entered, bot returns a message template in the channel with the actual question and list of answer and tell users to discuss.
+
+User -> /reveal, bot reveals the impostor and their question
